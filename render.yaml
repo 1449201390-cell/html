@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: winter-star-1225
+    runtime: static
+    buildCommand: test -s public/index.html && test -s public/star.jpg && test -s public/winter.webp
+    staticPublishPath: ./public
+    envVars:
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
