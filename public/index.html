@@ -2769,6 +2769,7 @@ let scene;
 let elapsed = 0;
 let lastStamp;
 let motionRequested = false;
+let openingTrack = null;
 let failed = false;
 function still() { return reducedMotion.matches && !motionRequested; }
 let pending = 0;
@@ -2845,6 +2846,10 @@ function frame(stamp) {
   try {
     if (lastStamp !== undefined) elapsed += Math.min(.1, (stamp - lastStamp) / 1000);
     lastStamp = stamp;
+    if (openingTrack) {
+      if (openingTrack.paused || openingTrack.error || elapsed >= 11 || openingTrack.currentTime >= 11) openingTrack = null;
+      else if (openingTrack.currentTime > 0 && openingTrack.readyState >= 2) elapsed = openingTrack.currentTime;
+    }
     paint(elapsed);
     pending = requestAnimationFrame(frame);
   } catch (err) { showPreview(err); }
@@ -2884,9 +2889,21 @@ else if (reducedMotion.addListener) reducedMotion.addListener(changeMotion);
 stage.setAttribute('role', 'button');
 stage.setAttribute('aria-label', '重播圣诞树动画');
 stage.tabIndex = 0;
-stage.addEventListener('click', replay);
+
+function replayWithMusic() {
+  openingTrack = null;
+  replay();
+  stage.dispatchEvent(new Event('rewindmusic'));
+}
+stage.addEventListener('scorestart', function () {
+  if (failed || still()) return;
+  openingTrack = document.getElementById('soundtrack');
+  elapsed = 0;
+  resume();
+});
+stage.addEventListener('click', replayWithMusic);
 stage.addEventListener('keydown', function (event) {
-  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); replay(); }
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); replayWithMusic(); }
 });
 resume();
   } catch (error) {
@@ -2897,6 +2914,146 @@ resume();
   }
 })();
   </script>
+<style>
+  .score {
+    position: fixed; z-index: 20; right: 16px; top: 16px;
+    right: calc(16px + env(safe-area-inset-right, 0px));
+    top: calc(16px + env(safe-area-inset-top, 0px));
+    font-family: system-ui, "Microsoft YaHei", sans-serif;
+    color: #f3f9ff; -webkit-tap-highlight-color: transparent;
+  }
+  #sound-btn {
+    color: inherit; font: inherit; line-height: 1; font-size: 14px; font-weight: 500;
+    appearance: none; -webkit-appearance: none; cursor: pointer;
+    display: flex; align-items: center; justify-content:center; gap:9px;
+    min-width: 110px; height: 44px; padding:0 16px;
+    border: 1px solid rgba(215,240,255,.32); border-radius: 25px;
+    background: rgba(4,17,34,.60); box-shadow: 0 3px 20px rgba(0,8,24,.18);
+    -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px);
+    touch-action: manipulation;
+  }
+  #sound-btn:focus-visible { outline: 2px solid #cce3ff; outline-offset: 3px; }
+  #sound-btn:active { background:rgba(33,63,89,.82); }
+  #sound-btn svg { display:block; width:16px; height:16px; fill:#d9efff; flex-shrink:0; }
+  #sound-btn[data-state="playing"] { border-color:rgba(171,228,255,.48); }
+  #sound-btn[data-state="waiting"] svg { animation: waiting 1s ease-in-out infinite alternate; }
+  #sound-info { position:absolute; right:0; padding:10px 13px; border-radius:12px; top:51px;
+    background:rgba(6,18,37,.92); font-size:14px; line-height:1.55; width:max-content; max-width:70vw; }
+  #sound-info:empty { display:none; }
+  @keyframes waiting { from { opacity:.4; } to { opacity:1; } }
+  @media(prefers-reduced-motion:reduce) { #sound-btn[data-state="waiting"] svg { animation:none; } }
+</style>
+<div class="score" hidden>
+  <button type="button" id="sound-btn" aria-label="播放配乐，弗洛·文尔《SNOWFALL（落雪）》" title="弗洛·文尔 · SNOWFALL（落雪）" aria-controls="soundtrack">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path id="sound-icon" d="M5 2L18 10L5 18Z"/></svg>
+    <span id="sound-label">播放配乐</span>
+  </button>
+  <div id="sound-info" role="status" aria-live="polite"></div>
+  <audio id="soundtrack" hidden loop preload="metadata" playsinline webkit-playsinline src="snowfall.mp3"></audio>
+</div>
+<script>
+(function () {
+  'use strict';
+  var audio = document.getElementById('soundtrack');
+  var panel = document.querySelector('.score');
+  var button = document.getElementById('sound-btn');
+  var label = document.getElementById('sound-label');
+  var icon = document.getElementById('sound-icon');
+  var info = document.getElementById('sound-info');
+  var stage = document.querySelector('.stage');
+  var quiet = false, started = false, resumeLater = false, firstFrame = true;
+  var serial = 0, timer = 0;
+  function show(state) {
+    var active = state === 'playing', waiting = state === 'waiting';
+    var action = active ? '暂停配乐' : waiting ? '取消加载' : '播放配乐';
+    button.setAttribute('data-state',state);
+    button.setAttribute('aria-label',action + '，弗洛·文尔《SNOWFALL（落雪）》');
+    button.title = action + ' · 弗洛·文尔 · SNOWFALL（落雪）';
+    label.textContent = active ? 'Snowfall' : waiting ? '加载中' : state === 'failed' ? '重试配乐' : '播放配乐';
+    icon.setAttribute('d', active ? 'M4 3H8V17H4Z M12 3H16V17H12Z' :
+      waiting ? 'M5 5H15V15H5Z' : 'M5 2L18 10L5 18Z');
+  }
+  function notify(message) {
+    clearTimeout(timer);
+    info.textContent = message;
+    if (message) timer = setTimeout(function () { info.textContent=''; }, 4500);
+  }
+  function stop() {
+    serial++;
+    audio.pause();
+    show('paused');
+  }
+  function seekStart() {
+    firstFrame = true;
+    if (audio.readyState > 0) {
+      try { audio.currentTime = 0; } catch(ignore) {}
+    }
+  }
+  function play(fromStart) {
+    var request = ++serial;
+    notify('');
+    if (audio.error) audio.load();
+    if (fromStart) seekStart();
+    show('waiting');
+    function denied(e) {
+      if (request !== serial || e && e.name === 'AbortError') return;
+      if (audio.error) { show('failed'); return; }
+      show('paused');
+    }
+    try {
+      var result = audio.play();
+      if (result && result.catch) result.catch(denied);
+    } catch (error) { denied(error); }
+  }
+  audio.addEventListener('playing',function () {
+    if (audio.paused) return;
+    started = true;
+    show('playing');
+    if (firstFrame) {
+      firstFrame = false;
+      stage.dispatchEvent(new Event('scorestart'));
+    }
+  });
+  audio.addEventListener('pause',function () {
+    if (audio.paused && !audio.error) show('paused');
+  });
+  audio.addEventListener('error',function () {
+    show('failed');
+    notify('配乐未能加载，点一下重试。');
+  });
+  button.addEventListener('click',function () {
+    resumeLater = false;
+    if (!audio.paused && !audio.error) {
+      quiet = true;
+      stop();
+    } else {
+      quiet = false;
+      play(!started || !!audio.error);
+    }
+  });
+  stage.addEventListener('rewindmusic',function () {
+    if (quiet) { seekStart(); return; }
+    if (audio.paused || audio.error || !started) play(true);
+    else {
+      seekStart();
+      firstFrame = false;
+    }
+  });
+  document.addEventListener('visibilitychange',function () {
+    if (document.hidden) {
+      resumeLater = !quiet && !audio.paused;
+      if (resumeLater) stop();
+    } else if (resumeLater || (!started && !quiet)) {
+      resumeLater = false;
+      play(!started);
+    }
+  });
+  panel.hidden = false;
+  show('paused');
+  if (!document.hidden) play(true);
+})();
+</script>
+
 </body>
 </html>
 
