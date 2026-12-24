@@ -17,6 +17,7 @@ import struct
 RECIPIENT = os.environ.get("CARD_TO", "xxx")
 SENDER = os.environ.get("CARD_FROM", "xxx")
 SEED = 1225
+MUSIC = "chimes.mp3"
 
 
 def make_fir(seed):
@@ -211,7 +212,8 @@ def build(to=RECIPIENT, sender=SENDER, seed=SEED):
             .replace('@@RADIOS@@', inputs).replace('@@ARROWS@@', pairs)
             .replace('@@TURNSTYLES@@',states+angles).replace('@@TAPS@@',taps)
             .replace('@@REGULAR@@', REGULAR).replace('@@ITALIC@@', ITALIC)
-            .replace('@@OFL@@', LICENSE))
+            .replace('@@OFL@@', LICENSE)
+            .replace('@@MUSIC@@', MUSIC))
     return (page.replace('@@TO@@', html.escape(to).replace('@', '&#64;'))
             .replace('@@FROM@@', html.escape(sender)))
 
@@ -432,6 +434,32 @@ main:not(.live) .words:before{content:"点击箭头旋转";font:400 clamp(12px,1
 @keyframes flickerB{0%{opacity:1}100%{opacity:.55}}
 @keyframes sparkGlowB{0%,45%{opacity:.1}85%{opacity:1}100%{opacity:.41}}
 @keyframes infallB{0%{opacity:.78;transform:rotate(var(--arc)) scale(1.15)}60%{opacity:.95}100%{opacity:0;transform:rotate(0deg) scale(.29)}}
+
+/* 音乐控件独立于画布，未运行脚本时保留浏览器的播放器。 */
+.sound{position:fixed;z-index:2;right:5.3vw;right:max(5.3vw,env(safe-area-inset-right));top:5.7vh;top:max(5.7dvh,env(safe-area-inset-top));display:flex;align-items:center;height:44px}
+.sound audio[controls]{display:block;width:144px;height:32px;color-scheme:dark}
+#music-toggle{align-items:center;gap:7px;padding:0 9px;margin-right:-9px;height:44px;cursor:pointer;border:none;background:transparent;color:#e8d6b7;font:400 clamp(12px,1.6vh,16px)/1 "Songti SC",SimSun,serif;letter-spacing:.08em;touch-action:manipulation}
+#music-toggle:not([hidden]){display:flex}
+#music-toggle:focus-visible{outline:1px solid #ddc591;border-radius:5px}
+#music-toggle svg{height:1.45em;width:1.45em;flex:none;overflow:visible}
+#music-toggle:hover,#music-toggle[aria-pressed="true"]{color:#ffe4af}
+#music-toggle[aria-pressed="true"] .notes,#music-toggle[aria-pressed="false"] .bars{display:none}
+.bars path{transform-origin:center;animation:chime .83s ease-in-out infinite alternate}
+.bars path:nth-child(2){animation-delay:-.48s}
+.bars path:nth-child(3){animation-delay:-.25s}
+.bars path:nth-child(4){animation-delay:-.67s}
+@keyframes chime{0%{transform:scaleY(.36)}100%{transform:scaleY(1.06)}}
+@media(prefers-reduced-motion:reduce){.bars path{animation:none}}
+@media(max-aspect-ratio: 11/10),(max-width:660px){
+ .sound{top:0;top:calc(env(safe-area-inset-top) + max(0px,2.5dvh - 15px));right:max(6vw,env(safe-area-inset-right))}
+ #music-toggle{font-size:clamp(12px,3.3vw,15px)}
+ header{top:max(6.8vh,calc(env(safe-area-inset-top) + 42px));top:max(6.8dvh,calc(env(safe-area-inset-top) + 42px))}
+}
+@media(max-height:440px) and (min-aspect-ratio:11/10){
+ .sound{top:env(safe-area-inset-top);right:max(3vw,env(safe-area-inset-right))}
+ header{top:max(6.8vh,env(safe-area-inset-top))}
+ .sound audio[controls]{width:86px}
+}
 </style>
 </head>
 <body>
@@ -466,8 +494,71 @@ main:not(.live) .words:before{content:"点击箭头旋转";font:400 clamp(12px,1
     <span id="signed">--<span id="sender">@@FROM@@</span></span>
   </footer>
 </main>
+<div class="sound">
+  <audio id="music" aria-label="圣诞音乐" controls loop playsinline preload="metadata" src="@@MUSIC@@"></audio>
+  <button id="music-toggle" type="button" aria-controls="music" aria-label="背景音乐" aria-pressed="false" hidden>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <g class="notes"><path d="M9 17V6l11-3v11M9 9l11-3"/><g fill="currentColor" stroke="none"><ellipse cx="6.3" cy="17.7" rx="3.7" ry="2.9" transform="rotate(-16 6.3 17.7)"/><ellipse cx="17.3" cy="14.7" rx="3.7" ry="2.9" transform="rotate(-16 17.3 14.7)"/></g></g>
+      <g class="bars"><path d="M4.5 7v10"/><path d="M9.5 2v20"/><path d="M14.5 6v12"/><path d="M19.5 4v16"/></g>
+    </svg>
+    <span>开启音乐</span>
+  </button>
+</div>
 <script>
 'use strict';
+
+// 自动播放可能被浏览器阻止。第一次轻触可开启音乐，手动暂停后仅按钮可继续。
+(function(){
+  const music=document.getElementById('music'),button=document.getElementById('music-toggle');
+  if(!music.canPlayType || !music.canPlayType('audio/mpeg'))return;
+  const caption=button.querySelector('span'),scene=document.querySelector('main');
+  let enabled=true,started=false,resume=false;
+  function display(){
+    const on=!music.paused && !music.error;
+    button.setAttribute('aria-pressed',String(on));
+    caption.textContent=music.error?'重试音乐':on?'暂停音乐':started?'继续音乐':'开启音乐';
+  }
+  function play(){
+    if(!enabled || document.hidden || !music.paused)return;
+    try{
+      const pending=music.play();
+      if(pending && pending.catch)pending.catch(display);
+    }catch(_){display()}
+  }
+  function firstTouch(){
+    if(!started && !music.error)play();
+  }
+  function leave(){
+    if(!music.paused){resume=enabled;music.pause()}
+  }
+  function enter(){
+    if(resume || !started){resume=false;play()}
+  }
+  music.addEventListener('playing',()=>{started=true;display()});
+  for(const name of ['play','pause','error'])music.addEventListener(name,display);
+  button.addEventListener('click',()=>{
+    resume=false;
+    enabled=music.paused || !!music.error;
+    if(!enabled)music.pause();
+    else{
+      if(music.error)music.load();
+      play();
+    }
+    display();
+  });
+  for(const name of ['pointerup','touchend','click']){
+    scene.addEventListener(name,firstTouch,{passive:true});
+  }
+  document.addEventListener('WeixinJSBridgeReady',firstTouch,{once:true});
+  document.addEventListener('visibilitychange',()=>document.hidden?leave():enter());
+  window.addEventListener('pagehide',leave);
+  window.addEventListener('pageshow',enter);
+  music.controls=false;
+  button.hidden=false;
+  display();
+  play();
+})();
+
 /* 所有三维坐标都先绕中心轴旋转再投影，文字独立于画布。
    图形层将点精灵一次提交给 WebGL，浏览器禁用 WebGL 时使用相同坐标的 2D 画布。 */
 const $ = s => document.querySelector(s);
